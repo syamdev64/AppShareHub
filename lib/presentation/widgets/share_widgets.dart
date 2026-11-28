@@ -1,11 +1,12 @@
+import 'dart:typed_data';
+import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:file_picker/file_picker.dart';
-import 'package:desktop_drop/desktop_drop.dart';
+import 'package:file_selector/file_selector.dart';
 import 'package:qr_flutter/qr_flutter.dart';
-// ignore: avoid_web_libraries_in_flutter
-import 'dart:html' as html;
+import 'package:url_launcher/url_launcher.dart';
+import '../../services/free_storage_service.dart';
 
 class QuickShareCard extends StatelessWidget {
   final String title;
@@ -60,36 +61,26 @@ class WebDropZoneBanner extends StatefulWidget {
 }
 
 class _WebDropZoneBannerState extends State<WebDropZoneBanner> {
-  String? _selectedPath;
-  bool _isDragging = false;
+  String? _fileName;
+  Uint8List? _fileBytes;
+  final bool _isDragging = false;
   bool _isGenerating = false;
-
-  @override
-  void initState() {
-    super.initState();
-    if (kIsWeb) {
-      html.window.document.addEventListener('dragover', (html.Event event) {
-        event.preventDefault();
-      });
-      html.window.document.addEventListener('drop', (html.Event event) {
-        event.preventDefault();
-      });
-    }
-  }
 
   Future<void> _pickFiles() async {
     try {
-      FilePickerResult? result = await FilePicker.platform.pickFiles(
-        allowMultiple: false,
-      );
+      final XFile? file = await openFile();
 
-      if (result != null) {
+      if (file != null) {
+        final bytes = await file.readAsBytes();
         setState(() {
-          _selectedPath = result.files.first.name;
+          _fileName = file.name;
+          _fileBytes = bytes;
         });
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Selected File: $_selectedPath')),
-        );
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Selected File: $_fileName')),
+          );
+        }
       }
     } catch (e) {
       if (kDebugMode) print('Error picking file: $e');
@@ -98,15 +89,19 @@ class _WebDropZoneBannerState extends State<WebDropZoneBanner> {
 
   Future<void> _browseLocalFolder() async {
     try {
-      String? selectedDirectory = await FilePicker.platform.getDirectoryPath();
+      final XFile? file = await openFile();
 
-      if (selectedDirectory != null) {
+      if (file != null) {
+        final bytes = await file.readAsBytes();
         setState(() {
-          _selectedPath = selectedDirectory;
+          _fileName = file.name;
+          _fileBytes = bytes;
         });
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Selected Folder: $_selectedPath')),
-        );
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Selected File: $_fileName')),
+          );
+        }
       }
     } catch (e) {
       if (kDebugMode) print('Error picking folder: $e');
@@ -114,61 +109,52 @@ class _WebDropZoneBannerState extends State<WebDropZoneBanner> {
   }
 
   void _onGeneratePressed() async {
-    if (_selectedPath == null) return;
+    if (_fileName == null || _fileBytes == null) return;
 
     setState(() => _isGenerating = true);
-    await Future.delayed(const Duration(seconds: 1));
-    setState(() => _isGenerating = false);
 
-    final String shareUrl = "https://appshare.io/download/${Uri.encodeComponent(_selectedPath!)}";
+    try {
+      final String publicUrl = await FreeStorageService.uploadFile(_fileBytes!, _fileName!);
 
-    if (mounted) {
-      showDialog(
-        context: context,
-        builder: (context) => ShareDialogModal(
-          fileName: _selectedPath!,
-          shareUrl: shareUrl,
-        ),
-      );
+      setState(() => _isGenerating = false);
+
+      if (mounted) {
+        showDialog(
+          context: context,
+          builder: (context) => ShareDialogModal(
+            fileName: _fileName!,
+            shareUrl: publicUrl,
+          ),
+        );
+      }
+    } catch (e) {
+      setState(() => _isGenerating = false);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Upload failed: $e'), backgroundColor: Colors.red),
+        );
+      }
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final bool hasFile = _selectedPath != null;
+    final bool hasFile = _fileName != null;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        DropTarget(
-          onDragEntered: (details) => setState(() => _isDragging = true),
-          onDragExited: (details) => setState(() => _isDragging = false),
-          onDragDone: (details) {
-            setState(() {
-              _isDragging = false;
-              if (details.files.isNotEmpty) {
-                _selectedPath = details.files.first.name;
-              }
-            });
-            if (details.files.isNotEmpty) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text('Dropped File: ${_selectedPath}')),
-              );
-            }
-          },
+        GestureDetector(
+          onTap: _pickFiles,
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 200),
             width: double.infinity,
             padding: const EdgeInsets.all(28),
             decoration: BoxDecoration(
-              color: _isDragging
-                  ? Theme.of(context).colorScheme.primary.withOpacity(0.15)
-                  : Theme.of(context).colorScheme.primary.withOpacity(0.04),
+              color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.04),
               border: Border.all(
-                color: _isDragging
-                    ? Theme.of(context).colorScheme.primary
-                    : Theme.of(context).colorScheme.primary.withOpacity(0.3),
-                width: _isDragging ? 3 : 2,
+                color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.3),
+                width: 2,
               ),
               borderRadius: BorderRadius.circular(16),
             ),
@@ -183,8 +169,8 @@ class _WebDropZoneBannerState extends State<WebDropZoneBanner> {
                 const SizedBox(height: 12),
                 Text(
                   hasFile
-                      ? "Selected: $_selectedPath"
-                      : "Drag & Drop files here or browse local storage",
+                      ? "Selected: $_fileName"
+                      : "Tap or click here to browse and share files",
                   style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
                   textAlign: TextAlign.center,
                 ),
@@ -230,7 +216,7 @@ class _WebDropZoneBannerState extends State<WebDropZoneBanner> {
             )
                 : const Icon(Icons.bolt_rounded),
             label: Text(
-              _isGenerating ? "Generating..." : "Generate Share Link",
+              _isGenerating ? "Uploading & Generating..." : "Generate Share Link",
               style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
             ),
           ),
@@ -264,49 +250,82 @@ class ShareDialogModal extends StatelessWidget {
       content: SizedBox(
         width: 340,
         child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(
-              fileName,
-              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 20),
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: Colors.grey.shade300),
-              ),
-              child: QrImageView(
-                data: shareUrl,
-                version: QrVersions.auto,
-                size: 200.0,
-                backgroundColor: Colors.white,
-              ),
-            ),
-            const SizedBox(height: 20),
-            TextField(
-              readOnly: true,
-              controller: TextEditingController(text: shareUrl),
-              decoration: InputDecoration(
-                labelText: "Shareable Link",
-                border: const OutlineInputBorder(),
-                suffixIcon: IconButton(
-                  icon: const Icon(Icons.copy_rounded),
-                  onPressed: () {
-                    Clipboard.setData(ClipboardData(text: shareUrl));
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Link copied to clipboard!')),
-                    );
-                  },
+            Text("File: $fileName", style: const TextStyle(fontWeight: FontWeight.w500)),
+            const SizedBox(height: 16),
+            Center(
+              child: Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(16),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.05),
+                      blurRadius: 10,
+                      offset: const Offset(0, 4),
+                    ),
+                  ],
+                ),
+                child: QrImageView(
+                  data: shareUrl,
+                  version: QrVersions.auto,
+                  size: 200.0,
                 ),
               ),
             ),
-            const Text(
-              "Scan QR code or open link to download file • Auto-expires in 24 hours",
-              style: TextStyle(fontSize: 12, color: Colors.grey),
+            const SizedBox(height: 16),
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton.icon(
+                onPressed: () async {
+                  final uri = Uri.parse(shareUrl);
+                  if (await canLaunchUrl(uri)) {
+                    await launchUrl(uri, mode: LaunchMode.externalApplication);
+                  } else {
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('Could not open download link.')),
+                      );
+                    }
+                  }
+                },
+                icon: const Icon(Icons.download_rounded),
+                label: const Text("Download File"),
+              ),
+            ),
+            const SizedBox(height: 16),
+            const Text("Shareable Link:", style: TextStyle(fontSize: 12, color: Colors.grey)),
+            const SizedBox(height: 4),
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: Colors.grey[100],
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      shareUrl,
+                      style: const TextStyle(fontSize: 13),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.copy_rounded, size: 18),
+                    onPressed: () {
+                      Clipboard.setData(ClipboardData(text: shareUrl));
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('Link copied to clipboard!')),
+                      );
+                    },
+                  ),
+                ],
+              ),
             ),
           ],
         ),
@@ -315,16 +334,6 @@ class ShareDialogModal extends StatelessWidget {
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
           child: const Text("Close"),
-        ),
-        ElevatedButton.icon(
-          onPressed: () {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text('Downloading $fileName...')),
-            );
-            Navigator.of(context).pop();
-          },
-          icon: const Icon(Icons.download_rounded),
-          label: const Text("Download File"),
         ),
       ],
     );

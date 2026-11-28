@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'widgets/responsive_scaffold.dart';
 import 'widgets/share_widgets.dart';
+import 'package:file_selector/file_selector.dart';
+import '../services/free_storage_service.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -11,6 +13,44 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   int _currentIndex = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      try {
+        final uri = Uri.base;
+
+        // 1. Check standard query parameters
+        String? fileName = uri.queryParameters['file'];
+        String? shareUrl = uri.queryParameters['shareUrl'];
+
+        // 2. Check hash fragment parameters (for Flutter Web /#/)
+        if (fileName == null && uri.hasFragment) {
+          final fragment = uri.fragment; // e.g., "/share?file=report.pdf&size=123"
+          if (fragment.contains('?')) {
+            final queryString = fragment.split('?').last;
+            final queryParams = Uri.splitQueryString(queryString);
+            fileName = queryParams['file'];
+            shareUrl = queryParams['shareUrl'];
+          }
+        }
+
+        if (fileName != null && fileName.isNotEmpty) {
+          final finalShareUrl = shareUrl ?? uri.toString();
+          showDialog(
+            context: context,
+            builder: (context) => ShareDialogModal(
+              fileName: fileName!,
+              shareUrl: finalShareUrl,
+            ),
+          );
+        }
+      } catch (e) {
+        // Ignore on platforms where Uri.base fails
+      }
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -47,7 +87,7 @@ class _HomeScreenState extends State<HomeScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Web Dropzone banner on wide screens
+                // Web / Tablet Dropzone banner
                 if (constraints.maxWidth >= 600) ...[
                   const WebDropZoneBanner(),
                   const SizedBox(height: 32),
@@ -70,7 +110,43 @@ class _HomeScreenState extends State<HomeScreen> {
                       title: "Send Files",
                       subtitle: "Share docs & media",
                       icon: Icons.folder_open_rounded,
-                      onTap: () {},
+                      onTap: () async {
+                        try {
+                          final XFile? file = await openFile();
+                          if (file != null) {
+                            final bytes = await file.readAsBytes();
+                            if (context.mounted) {
+                              showDialog(
+                                context: context,
+                                barrierDismissible: false,
+                                builder: (context) => const Center(
+                                  child: CircularProgressIndicator(),
+                                ),
+                              );
+                            }
+                            final String publicUrl = await FreeStorageService.uploadFile(bytes, file.name);
+                            if (context.mounted) {
+                              Navigator.of(context).pop(); // pop loading dialog
+                              showDialog(
+                                context: context,
+                                builder: (context) => ShareDialogModal(
+                                  fileName: file.name,
+                                  shareUrl: publicUrl,
+                                ),
+                              );
+                            }
+                          }
+                        } catch (e) {
+                          if (context.mounted) {
+                            if (Navigator.of(context).canPop()) {
+                              Navigator.of(context).pop();
+                            }
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text('Upload failed: $e'), backgroundColor: Colors.red),
+                            );
+                          }
+                        }
+                      },
                     ),
                     QuickShareCard(
                       title: "Send Text",
@@ -79,7 +155,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       onTap: () {},
                     ),
                     QuickShareCard(
-                      title: "Scan QR",
+                      title: "Scan QR code",
                       subtitle: "Connect peer",
                       icon: Icons.qr_code_scanner_rounded,
                       onTap: () {},
@@ -93,33 +169,33 @@ class _HomeScreenState extends State<HomeScreen> {
                   ],
                 ),
                 const SizedBox(height: 32),
-                // const Text(
-                //   "Recent Transfers",
-                //   style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
-                // ),
-                // const SizedBox(height: 16),
-                // ListView.builder(
-                //   shrinkWrap: true,
-                //   physics: const NeverScrollableScrollPhysics(),
-                //   itemCount: 3,
-                //   itemBuilder: (context, index) {
-                //     return Card(
-                //       margin: const EdgeInsets.only(bottom: 12),
-                //       child: ListTile(
-                //         leading: CircleAvatar(
-                //           backgroundColor: Theme.of(context).colorScheme.primary.withOpacity(0.1),
-                //           child: Icon(Icons.insert_drive_file, color: Theme.of(context).colorScheme.primary),
-                //         ),
-                //         title: Text("Document_Report_${index + 1}.pdf"),
-                //         subtitle: Text("Completed • 12.4 MB • 2h ago"),
-                //         trailing: IconButton(
-                //           icon: const Icon(Icons.download_rounded),
-                //           onPressed: () {},
-                //         ),
-                //       ),
-                //     );
-                //   },
-                // ),
+                const Text(
+                  "Recent Transfers",
+                  style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 16),
+                ListView.builder(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  itemCount: 3,
+                  itemBuilder: (context, index) {
+                    return Card(
+                      margin: const EdgeInsets.only(bottom: 12),
+                      child: ListTile(
+                        leading: CircleAvatar(
+                          backgroundColor: Theme.of(context).colorScheme.primary.withOpacity(0.1),
+                          child: Icon(Icons.insert_drive_file, color: Theme.of(context).colorScheme.primary),
+                        ),
+                        title: Text("Document_Report_${index + 1}.pdf"),
+                        subtitle: const Text("Completed • 12.4 MB • 2h ago"),
+                        trailing: IconButton(
+                          icon: const Icon(Icons.download_rounded),
+                          onPressed: () {},
+                        ),
+                      ),
+                    );
+                  },
+                ),
               ],
             ),
           );
